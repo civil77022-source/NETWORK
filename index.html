@@ -626,6 +626,10 @@ function paidFor(customerId, m) {
   return monthPayments(customerId, m).reduce((a, p) => a + Number(p.amount), 0);
 }
 
+function hasMonthEntry(customerId, m) {
+  return monthPayments(customerId, m).length > 0;
+}
+
 function lastRechargeFor(customerId) {
   const list = data.payments
     .filter(p => p.customerId === customerId)
@@ -726,11 +730,11 @@ function getFilteredCustomers() {
   // Filter by status dropdown first
   const statusFiltered = data.customer.filter(s => {
     if (statusMode === 'all') return true;
-    const paid = paidFor(s.id, m);
+    const isRecharged = hasMonthEntry(s.id, m);
     const dueInfo = getCustomerDueInfo(s.id, m);
 
-    if (statusMode === 'recharged') return paid > 0;
-    if (statusMode === 'unpaid') return paid === 0;
+    if (statusMode === 'recharged') return isRecharged;
+    if (statusMode === 'unpaid') return !isRecharged;
     if (statusMode === 'due') return dueInfo.due > 0;
     return true;
   });
@@ -893,7 +897,7 @@ function render() {
 
   data.customer.forEach(s => {
     let p = paidFor(s.id, m);
-    if (p > 0) rechargedCount++;
+    if (hasMonthEntry(s.id, m)) rechargedCount++;
     col += p;
   });
 
@@ -907,14 +911,17 @@ function render() {
 
   $('customerList').innerHTML = list.length ? list.map(s => {
     let p = paidFor(s.id, m);
+    let isRecharged = hasMonthEntry(s.id, m);
     let last = lastRechargeFor(s.id);
     let isChecked = selectedIds.has(s.id);
     let dueInfo = getCustomerDueInfo(s.id, m);
 
     let badge = '';
-    if (p > 0 && dueInfo.due > 0) {
+    if (isRecharged && p === 0) {
+      badge = `<span class="status partial">Recharged (Unpaid · Due ${money(dueInfo.due)})</span>`;
+    } else if (isRecharged && dueInfo.due > 0) {
       badge = `<span class="status partial">Paid ${money(p)} · Still Due ${money(dueInfo.due)}</span>`;
-    } else if (p > 0) {
+    } else if (isRecharged) {
       badge = `<span class="status paid">Recharged: ${money(p)}</span>`;
     } else if (dueInfo.due > 0) {
       badge = `<span class="status partial">Still Due: ${money(dueInfo.due)}</span>`;
@@ -1088,7 +1095,10 @@ function paymentForm(id) {
       ${dueInfo.isCurrentMonth ? `<br>Already paid this month: <b>${money(paidFor(id, m))}</b>` : ''}
     </p>
     <label>Recharge Amount Received (₹) *</label>
-    <input id="pAmount" type="number" min="1" step="1" value="${defaultVal}" placeholder="Enter amount">
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="pAmount" type="number" min="0" step="1" value="${defaultVal}" placeholder="Enter 0 if unpaid">
+      <button type="button" class="btn small secondary" style="white-space:nowrap" onclick="document.getElementById('pAmount').value=0;document.getElementById('pMethod').value='Credit / Pay Later';document.getElementById('pAmount').dispatchEvent(new Event('input'))">₹0 (Unpaid)</button>
+    </div>
     <p class="hint" id="liveDuePreview" style="font-weight:600;margin-top:4px"></p>
     <div class="formgrid">
       <div>
@@ -1098,6 +1108,7 @@ function paymentForm(id) {
           <option>Google Pay</option>
           <option>PhonePe</option>
           <option>UPI / Other</option>
+          <option>Credit / Pay Later</option>
         </select>
       </div>
       <div>
@@ -1117,7 +1128,10 @@ function paymentForm(id) {
     const alreadyPaidThisMonth = paidFor(id, m);
     const remaining = Math.max(0, totalNeeded - (alreadyPaidThisMonth + val));
     const el = $('liveDuePreview');
-    if (remaining > 0) {
+    if (val === 0 && remaining > 0) {
+      el.style.color = 'var(--amber)';
+      el.textContent = `⚠️ Recharged on Credit (₹0 paid) · Full ${money(remaining)} added as due`;
+    } else if (remaining > 0) {
       el.style.color = 'var(--amber)';
       el.textContent = `⚠️ Still ${money(remaining)} is due on this account`;
     } else {
@@ -1130,9 +1144,10 @@ function paymentForm(id) {
 }
 
 function savePayment(id) {
-  let amount = Number($('pAmount').value);
-  if (!(amount > 0)) {
-    showNotice('Invalid Amount', 'Please enter a valid recharge amount greater than 0.');
+  const rawVal = $('pAmount').value.trim();
+  let amount = Number(rawVal);
+  if (rawVal === '' || amount < 0 || !Number.isFinite(amount)) {
+    showNotice('Invalid Amount', 'Please enter 0 (if unpaid) or a valid recharge amount.');
     return;
   }
   const paymentDate = $('pDate').value || $('entryDate').value || new Date().toISOString().slice(0, 10);
@@ -1425,8 +1440,11 @@ function csv() {
   let rows = [['Customer ID', 'Customer Name', 'SN', 'Phone', 'Month', 'Standard Rate', 'Recharged Amount', 'Balance Due Next Month', 'Status']];
   data.customer.forEach(s => {
     let p = paidFor(s.id, m);
+    let isRecharged = hasMonthEntry(s.id, m);
     let dueInfo = getCustomerDueInfo(s.id, m);
-    let status = p > 0 ? (dueInfo.due > 0 ? 'Partial Recharge' : 'Recharged') : (dueInfo.due > 0 ? 'Prev Balance Due' : 'No Recharge');
+    let status = isRecharged
+      ? (p === 0 ? 'Recharged (Unpaid)' : (dueInfo.due > 0 ? 'Partial Recharge' : 'Recharged'))
+      : (dueInfo.due > 0 ? 'Prev Balance Due' : 'No Recharge');
     rows.push([s.sid, s.name, s.SN, s.phone || '', m, stdFee, p, dueInfo.due, status]);
   });
   let csvContent = rows.map(r => r.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n');
